@@ -1,0 +1,81 @@
+[AttributeUsage(AttributeTargets.Property, AllowMultiple = false)]
+public sealed class RequiredEnumKeysAttribute<T> : RequiredAttribute
+    where T : struct, Enum
+{
+    protected override ValidationResult? IsValid(object? value, ValidationContext context)
+    {
+        var requiredResult = base.IsValid(value, context);
+        if (requiredResult != ValidationResult.Success) return requiredResult;
+
+        string[] memberName = [context.MemberName!];
+        if (value is not IEnumerable<KeyValuePair<T, string>> dict)
+            return new ValidationResult("Value must be a dictionary of enum keys and string values.", memberName);
+
+        if (Enum.GetNames<T>().Any(x => !dict.Select(x => x.Key).Contains(Enum.Parse<T>(x))))
+            return new ValidationResult($"Missing one or more keys of {JsonSerializer.Serialize(Enum.GetNames<T>())}", memberName);
+
+        if (dict.Select(x => x.Value).Any(string.IsNullOrWhiteSpace))
+            return new ValidationResult($"Keys must not contain empty values", memberName);
+
+        return ValidationResult.Success;
+    }
+}
+
+
+[AttributeUsage(AttributeTargets.Property, AllowMultiple = false)]
+public sealed class RequiredAllowedKeysAttribute(params string[] keys) : RequiredAttribute
+{
+    private readonly string[] _keys = keys;
+
+    protected override ValidationResult? IsValid(object? value, ValidationContext context)
+    {
+        var requiredResult = base.IsValid(value, context);
+        if (requiredResult != ValidationResult.Success) return requiredResult;
+
+        string[] memberName = [context.MemberName!];
+        if (value is not IEnumerable<KeyValuePair<string, string>> dict)
+            return new ValidationResult("Value must be a dictionary of string keys and string values.", memberName);
+
+        if (_keys.Any(x => !dict.Select(x => x.Key).Contains(x)))
+            return new ValidationResult($"Missing one or more keys: {JsonSerializer.Serialize(_keys)}", memberName);
+
+        if (dict.Select(x => x.Key).Any(k => !_keys.Contains(k)))
+            return new ValidationResult($"Allowed keys: {JsonSerializer.Serialize(_keys)}", memberName);
+
+        if (dict.Select(x => x.Value).Any(string.IsNullOrWhiteSpace))
+            return new ValidationResult($"Keys must not contain empty values", memberName);
+
+        return ValidationResult.Success;
+    }
+}
+
+
+[AttributeUsage(AttributeTargets.Property, AllowMultiple = false)]
+public sealed class ForwardValidationAttribute : RequiredAttribute
+{
+    protected override ValidationResult? IsValid(object? value, ValidationContext context)
+    {
+        var requiredResult = base.IsValid(value, context);
+        if (requiredResult != ValidationResult.Success) return requiredResult;
+
+        var results = new List<ValidationResult>();
+        var nestedContext = new ValidationContext(value!, context, context.Items);
+
+        var isValid = Validator.TryValidateObject(
+            value!,
+            nestedContext,
+            results,
+            validateAllProperties: true);
+
+        if (isValid)
+            return ValidationResult.Success;
+
+        // aggregate nested errors into one message for this member
+        var errors = results
+            .Select(r => r.ErrorMessage)
+            .Where(m => !string.IsNullOrWhiteSpace(m));
+
+        var message = string.Join(Environment.NewLine, errors);
+        return new ValidationResult(message, [context.MemberName!]);
+    }
+}
